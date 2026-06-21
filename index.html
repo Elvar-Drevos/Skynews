@@ -693,6 +693,19 @@ async function showNext() {
   // Volgende wissel pas NU inplannen, zodat dit bericht z'n volle tijd krijgt.
   if (rotateTimer) clearTimeout(rotateTimer);
   rotateTimer = setTimeout(showNext, SLIDE_DURATION);
+
+  // Volgende foto alvast inladen terwijl dit bericht in beeld staat, zodat de
+  // wissel straks meteen gebeurt (en elk bericht echt ~SLIDE_DURATION duurt).
+  prefetchNext();
+}
+
+function prefetchNext() {
+  if (!items.length) return;
+  const up = items[(current + 1) % items.length];
+  if (up && up.image) {
+    const im = new Image();
+    im.src = up.image;
+  }
 }
 
 function restartProgress() {
@@ -770,13 +783,15 @@ async function loadFeed(isInitial) {
    SCHALEN  -  ontwerp blijft 1920x1080, past op elk scherm
    ============================================================================
    FIT_MODE:
-     "contain" -> alles past altijd in beeld, verhoudingen blijven correct.
-                  Op een 16:9-scherm (zoals 1080p) vult het volledig; op een
-                  ander formaat zie je smalle zwarte randen i.p.v. vervorming.
-     "stretch" -> rekt op tot exact het venster (kan licht vervormen op een
-                  niet-16:9-scherm). Alleen kiezen als je echt geen randen wilt.
+     "cover"   -> (standaard) vult ALTIJD het hele scherm, geen zwarte randen.
+                  Verhoudingen blijven correct; op een afwijkend venster wordt
+                  een heel klein randje bijgesneden. Op een echt 16:9-scherm
+                  (1080p) is er geen bijsnijden -> perfect fullscreen.
+     "contain" -> alles past altijd volledig in beeld; op een niet-16:9-venster
+                  zie je smalle zwarte randen i.p.v. bijsnijden.
+     "stretch" -> rekt op tot exact het venster (kan licht vervormen).
 */
-const FIT_MODE = "contain";
+const FIT_MODE = "cover";
 const stageEl = document.getElementById("stage");
 
 function fitStage() {
@@ -785,8 +800,11 @@ function fitStage() {
   let tf;
   if (FIT_MODE === "stretch") {
     tf = "translate(-50%, -50%) scale(" + sx + ", " + sy + ")";
-  } else {
+  } else if (FIT_MODE === "contain") {
     const s = Math.min(sx, sy);
+    tf = "translate(-50%, -50%) scale(" + s + ")";
+  } else { // cover
+    const s = Math.max(sx, sy);
     tf = "translate(-50%, -50%) scale(" + s + ")";
   }
   stageEl.style.transform = tf;
