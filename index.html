@@ -780,23 +780,32 @@ async function loadFeed(isInitial) {
 }
 
 /* ============================================================================
-   SCHALEN  -  ontwerp blijft 1920x1080, past op elk scherm
+   SCHALEN  -  ontwerp-canvas past zich aan het scherm aan
    ============================================================================
+   BASE_W x BASE_H = de "tekenmaat" waarop het ontwerp gemaakt is (16:9).
+     Zet deze GELIJK aan de exacte resolutie van je Yodeck-scherm als dat
+     scherm NIET 16:9 is -> dan vult de pagina perfect zonder vervorming.
+     Voorbeeld voor een 1366x768-paneel:  BASE_W = 1366;  BASE_H = 768;
+
    FIT_MODE:
-     "cover"   -> (standaard) vult ALTIJD het hele scherm, geen zwarte randen.
-                  Verhoudingen blijven correct; op een afwijkend venster wordt
-                  een heel klein randje bijgesneden. Op een echt 16:9-scherm
-                  (1080p) is er geen bijsnijden -> perfect fullscreen.
-     "contain" -> alles past altijd volledig in beeld; op een niet-16:9-venster
-                  zie je smalle zwarte randen i.p.v. bijsnijden.
-     "stretch" -> rekt op tot exact het venster (kan licht vervormen).
+     "stretch" -> (standaard) rekt op tot EXACT het scherm: altijd fullscreen,
+                  niets valt weg. Bij een afwijkende verhouding een minieme
+                  vervorming. Veiligste keuze als je de schermmaat niet zeker weet.
+     "contain" -> alles volledig in beeld; bij niet-passende verhouding randen.
+     "cover"   -> vult altijd, maar snijdt randen bij (kan delen wegsnijden).
 */
-const FIT_MODE = "cover";
+const BASE_W = 1920;
+const BASE_H = 1004;   // exact de maat van de Yodeck-widget (1920 x 1004)
+const FIT_MODE = "stretch";
 const stageEl = document.getElementById("stage");
 
 function fitStage() {
-  const sx = window.innerWidth / 1920;
-  const sy = window.innerHeight / 1080;
+  // canvasmaat toepassen (zodat BASE_W/BASE_H op één plek instelbaar zijn)
+  stageEl.style.width  = BASE_W + "px";
+  stageEl.style.height = BASE_H + "px";
+
+  const sx = window.innerWidth / BASE_W;
+  const sy = window.innerHeight / BASE_H;
   let tf;
   if (FIT_MODE === "stretch") {
     tf = "translate(-50%, -50%) scale(" + sx + ", " + sy + ")";
