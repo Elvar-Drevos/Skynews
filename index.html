@@ -30,10 +30,10 @@
    4. REFRESH_MS     -> hoe vaak de feed op de achtergrond ververst.
                         Standaard 600000 (= 10 minuten).
 
-   5. Het logo       -> plaats je eigen bestand als ./skynews-logo.svg naast
-                        deze index.html in de repo. Pas eventueel het pad aan
-                        in de <img class="logo"> hieronder. Er staat nu een
-                        nette placeholder klaar.
+   5. Het logo       -> staat nu INLINE in de HTML (geen los bestand meer
+                        nodig -> werkt gegarandeerd op Yodeck, GitHub Pages en
+                        lokaal). Wil je je eigen logo? Vervang de twee <svg>'s
+                        met class="logo" (rechtsboven) en class="s-logo" (intro).
 
    6. KEN_BURNS      -> langzame zoom op de foto (compositor-vriendelijk).
                         Zet op false als het op de Pi stottert.
@@ -158,7 +158,7 @@
   }
   .logo {
     height: 64px;
-    width: auto;
+    width: 240px;   /* expliciet (inline SVG: betrouwbaar op alle Chromium-versies) */
     display: block;
     filter: drop-shadow(0 1px 2px rgba(0,0,0,0.55));
   }
@@ -260,12 +260,14 @@
   /* Logo komt rustig in beeld (alleen transform + opacity). */
   .status .s-logo {
     height: 132px;
-    opacity: 0;
-    transform: scale(0.96);
-    animation: logoIn 900ms ease-out forwards;
+    width: 495px;   /* expliciet (inline SVG: betrouwbaar op alle Chromium-versies) */
+    /* zichtbaar als basis; de animatie is alleen een nette toevoeging.
+       Mocht de animatie niet draaien, dan blijft het logo gewoon zichtbaar. */
+    animation: logoIn 900ms ease-out both;
   }
   @keyframes logoIn {
-    to { opacity: 1; transform: scale(1); }
+    from { opacity: 0; transform: scale(0.96); }
+    to   { opacity: 1; transform: scale(1); }
   }
   .status .s-text {
     font-family: var(--font-mono);
@@ -303,8 +305,21 @@
 
   <div class="topbar">
     <div class="brand">
-      <img class="logo" src="./skynews-logo.svg" alt="Sky News"
-           onerror="this.style.display='none'">
+      <!-- Logo INLINE (geen extern bestand nodig -> werkt overal, ook op Yodeck) -->
+      <svg class="logo" viewBox="0 0 300 80" xmlns="http://www.w3.org/2000/svg" aria-label="Sky News">
+        <defs>
+          <linearGradient id="redTop" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#f0464c"/>
+            <stop offset="0.5" stop-color="#e1141b"/>
+            <stop offset="1" stop-color="#a60f14"/>
+          </linearGradient>
+        </defs>
+        <text x="0" y="58" font-family="Sora, Arial, sans-serif" font-weight="800"
+              font-size="62" letter-spacing="-2" fill="#f5f6f8">sky</text>
+        <rect x="128" y="14" width="172" height="52" rx="6" fill="url(#redTop)"/>
+        <text x="214" y="54" text-anchor="middle" font-family="Sora, Arial, sans-serif"
+              font-weight="800" font-size="46" letter-spacing="-1" fill="#ffffff">news</text>
+      </svg>
       <span class="kicker">World News</span>
     </div>
     <div class="clock" id="clock"></div>
@@ -321,8 +336,21 @@
 
   <!-- Intro-/opstart-/fallbackscherm: toont het logo, daarna start de presentatie -->
   <div class="status" id="status">
-    <img class="s-logo" src="./skynews-logo.svg" alt="Sky News"
-         onerror="this.style.display='none'">
+    <!-- Logo INLINE (geen extern bestand nodig -> werkt overal, ook op Yodeck) -->
+    <svg class="s-logo" viewBox="0 0 300 80" xmlns="http://www.w3.org/2000/svg" aria-label="Sky News">
+      <defs>
+        <linearGradient id="redIntro" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#f0464c"/>
+          <stop offset="0.5" stop-color="#e1141b"/>
+          <stop offset="1" stop-color="#a60f14"/>
+        </linearGradient>
+      </defs>
+      <text x="0" y="58" font-family="Sora, Arial, sans-serif" font-weight="800"
+            font-size="62" letter-spacing="-2" fill="#f5f6f8">sky</text>
+      <rect x="128" y="14" width="172" height="52" rx="6" fill="url(#redIntro)"/>
+      <text x="214" y="54" text-anchor="middle" font-family="Sora, Arial, sans-serif"
+            font-weight="800" font-size="46" letter-spacing="-1" fill="#ffffff">news</text>
+    </svg>
     <div class="s-text" id="statusText"></div>
     <div class="dot"></div>
   </div>
@@ -710,6 +738,18 @@ function startRotation() {
   showNext();
 }
 
+// Schone uitgangsstaat: logo-intro zichtbaar, beide lagen uit, teller terug.
+// Voorkomt dat een achtergebleven/bevroren laatste frame blijft staan.
+function resetToIntro() {
+  if (rotateTimer) { clearTimeout(rotateTimer); rotateTimer = null; }
+  busy = false;
+  current = -1;
+  activeLayer = 0;
+  layers[0].classList.remove("active");
+  layers[1].classList.remove("active");
+  els.status.classList.remove("hidden");
+}
+
 /* ============================================================================
    STATUS / KLOK
    ============================================================================ */
@@ -819,8 +859,18 @@ updateClock();
 setInterval(updateClock, 15000);     // klok
 setInterval(refreshAgoLabel, 30000); // "geleden"-tekst fris houden
 
+resetToIntro();                              // gegarandeerd schone start (logo-intro)
 loadFeed(true);                              // eerste lading
 setInterval(function () { loadFeed(false); }, REFRESH_MS); // achtergrond-refresh
+
+// Wordt de pagina hersteld uit de bfcache (back/forward of Yodeck-cycle), dan
+// herstart alles schoon vanaf de intro/het eerste item i.p.v. een oud frame.
+window.addEventListener("pageshow", function (e) {
+  if (e.persisted) {
+    resetToIntro();
+    if (items.length) startRotation(); else loadFeed(true);
+  }
+});
 
 </script>
 </body>
