@@ -91,7 +91,7 @@
     position: absolute;
     inset: 0;
     opacity: 0;
-    transition: opacity 900ms ease-in-out;
+    transition: opacity 1500ms ease-in-out;
     will-change: opacity;
   }
   .layer.active { opacity: 1; }
@@ -243,28 +243,6 @@
     overflow: hidden;
   }
 
-  /* ---- Voortgangsbalk (scaleX) ---- */
-  .progress-track {
-    position: absolute;
-    left: 0;
-    bottom: 0;
-    width: 100%;
-    height: 5px;
-    background: rgba(255,255,255,0.10);
-    z-index: 6;
-  }
-  .progress-bar {
-    position: absolute;
-    left: 0;
-    top: 0;
-    height: 100%;
-    width: 100%;
-    background: var(--orange);
-    transform-origin: left center;
-    transform: scaleX(0);
-    will-change: transform;
-  }
-
   /* ---- Status / fallback melding ---- */
   .status {
     position: absolute;
@@ -273,22 +251,32 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 22px;
+    gap: 34px;
     z-index: 10;
     background: var(--bg);
-    transition: opacity 600ms ease;
+    transition: opacity 900ms ease;
   }
   .status.hidden { opacity: 0; pointer-events: none; }
-  .status .s-logo { height: 84px; opacity: 0.95; }
+  /* Logo komt rustig in beeld (alleen transform + opacity). */
+  .status .s-logo {
+    height: 132px;
+    opacity: 0;
+    transform: scale(0.96);
+    animation: logoIn 900ms ease-out forwards;
+  }
+  @keyframes logoIn {
+    to { opacity: 1; transform: scale(1); }
+  }
   .status .s-text {
     font-family: var(--font-mono);
-    font-size: 24px;
-    letter-spacing: 0.16em;
+    font-size: 22px;
+    letter-spacing: 0.18em;
     text-transform: uppercase;
     color: var(--muted);
+    min-height: 26px;
   }
   .dot {
-    width: 10px; height: 10px; border-radius: 50%;
+    width: 9px; height: 9px; border-radius: 50%;
     background: var(--orange);
     animation: pulse 1.6s ease-in-out infinite;
   }
@@ -331,15 +319,11 @@
     <p class="desc" id="desc"></p>
   </div>
 
-  <div class="progress-track">
-    <div class="progress-bar" id="progress"></div>
-  </div>
-
-  <!-- Opstart-/fallbackscherm -->
+  <!-- Intro-/opstart-/fallbackscherm: toont het logo, daarna start de presentatie -->
   <div class="status" id="status">
     <img class="s-logo" src="./skynews-logo.svg" alt="Sky News"
          onerror="this.style.display='none'">
-    <div class="s-text" id="statusText">Nieuws laden</div>
+    <div class="s-text" id="statusText"></div>
     <div class="dot"></div>
   </div>
 </div>
@@ -389,6 +373,11 @@ const REFRESH_MS = 600000;
 // Langzame Ken Burns-zoom (alleen transform). Zet false bij gestotter op de Pi.
 const KEN_BURNS = true;
 
+// Intro: hoe lang het logo minimaal in beeld is voordat de presentatie start.
+// De presentatie begint pas als ZOWEL deze tijd voorbij is ALS de feed en de
+// eerste foto volledig geladen zijn.
+const INTRO_MS = 2000;
+
 /* ============================================================================
    STATE
    ============================================================================ */
@@ -398,6 +387,11 @@ let current = -1;      // index van het bericht dat nu getoond wordt
 let activeLayer = 0;   // 0 = A, 1 = B
 let rotateTimer = null;
 let busy = false;      // voorkomt dat twee wissels tegelijk lopen
+const startedAt = Date.now();  // voor de minimale intro-tijd van het logo
+
+function wait(ms) {
+  return new Promise(function (r) { setTimeout(r, ms); });
+}
 
 const els = {
   layerA:  document.getElementById("layerA"),
@@ -408,7 +402,6 @@ const els = {
   desc:    document.getElementById("desc"),
   ago:     document.getElementById("ago"),
   clock:   document.getElementById("clock"),
-  progress:document.getElementById("progress"),
   status:  document.getElementById("status"),
   statusText: document.getElementById("statusText"),
 };
@@ -670,8 +663,9 @@ async function showNext() {
   els.desc.textContent = item.description || "";
   els.ago.textContent = timeAgo(item.pubDate);
 
-  // Ken Burns reset: zoom opnieuw starten op de nieuwe actieve laag.
-  photos.forEach(function (p) { p.classList.remove("kb"); });
+  // Alleen de INKOMENDE foto resetten (de uitgaande houdt z'n stand tijdens
+  // de fade -> geen zichtbare "terugsprong"/uitzoom meer).
+  photo.classList.remove("kb");
 
   // Cross-fade: nieuwe laag erin, oude eruit (alleen opacity).
   layers[nextLayer].classList.add("active");
@@ -687,7 +681,6 @@ async function showNext() {
   current = nextIndex;
 
   hideStatus();
-  restartProgress();
 
   busy = false;
   // Volgende wissel pas NU inplannen, zodat dit bericht z'n volle tijd krijgt.
@@ -706,17 +699,6 @@ function prefetchNext() {
     const im = new Image();
     im.src = up.image;
   }
-}
-
-function restartProgress() {
-  const bar = els.progress;
-  // reset zonder animatie
-  bar.style.transition = "none";
-  bar.style.transform = "scaleX(0)";
-  void bar.offsetWidth; // reflow
-  // tel af naar volgende bericht
-  bar.style.transition = "transform " + SLIDE_DURATION + "ms linear";
-  bar.style.transform = "scaleX(1)";
 }
 
 function startRotation() {
@@ -763,6 +745,12 @@ async function loadFeed(isInitial) {
     const fresh = await fetchFeed();
     items = fresh;
     if (isInitial) {
+      // Eerste foto volledig inladen, zodat de presentatie compleet begint
+      // (geen half-geladen beeld) en het logo intussen in beeld blijft.
+      if (items[0] && items[0].image) await preloadImage(items[0].image);
+      // Logo minimaal INTRO_MS tonen voordat we starten.
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < INTRO_MS) await wait(INTRO_MS - elapsed);
       startRotation();
     }
     // Bij een achtergrond-refresh laten we de huidige rotatie doorlopen;
