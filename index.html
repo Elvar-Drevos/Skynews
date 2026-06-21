@@ -1,0 +1,762 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Sky News - Signage</title>
+
+<!--
+  ============================================================================
+  SKY NEWS DIGITAL SIGNAGE  -  één zelfstandige index.html
+  ============================================================================
+  Doel  : fullscreen roterende nieuwspagina voor Yodeck / Raspberry Pi 4
+  Scherm: vast 1920x1080, landscape, geen scroll, geen responsive
+
+  >>> HIER PAS JE DINGEN AAN (zie ook het CONFIG-blok onderaan in de <script>):
+
+   1. PROXY_URLS     -> lijst met CORS-proxies; de pagina probeert ze van boven
+                        naar beneden tot er één werkt. Zet je EIGEN Cloudflare
+                        Worker bovenaan voor betrouwbaarheid (zie het bestand
+                        cloudflare-worker.js voor de 2-minuten-setup).
+                        LET OP: een directe fetch zonder proxy werkt NIET --
+                        de Sky News-feed stuurt een ongeldige CORS-header,
+                        dus Chrome blokkeert dat. Een proxy is verplicht.
+
+   2. SLIDE_DURATION -> hoe lang elk bericht in beeld blijft (milliseconden).
+                        Standaard 10000 (= 10 seconden).
+
+   3. ITEM_COUNT     -> hoeveel van de laatste berichten roteren. Standaard 3.
+
+   4. REFRESH_MS     -> hoe vaak de feed op de achtergrond ververst.
+                        Standaard 600000 (= 10 minuten).
+
+   5. Het logo       -> plaats je eigen bestand als ./skynews-logo.svg naast
+                        deze index.html in de repo. Pas eventueel het pad aan
+                        in de <img class="logo"> hieronder. Er staat nu een
+                        nette placeholder klaar.
+
+   6. KEN_BURNS      -> langzame zoom op de foto (compositor-vriendelijk).
+                        Zet op false als het op de Pi stottert.
+  ============================================================================
+-->
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+<style>
+  :root {
+    --bg:        #0a0e17;
+    --bg-deep:   #0a0a0a;
+    --orange:    #FF6823;
+    --text:      #f5f6f8;
+    --muted:     #b9c0cc;
+
+    --font-title: "Sora", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-body:  "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-mono:  "DM Mono", ui-monospace, "Consolas", monospace;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: var(--bg-deep);
+    color: var(--text);
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    cursor: none;
+  }
+
+  #stage {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    background: var(--bg);
+  }
+
+  /* ---- Twee over elkaar liggende lagen (double buffering) ---- */
+  .layer {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    transition: opacity 900ms ease-in-out;
+    will-change: opacity;
+  }
+  .layer.active { opacity: 1; }
+
+  /* ---- Achtergrondfoto ---- */
+  .photo {
+    position: absolute;
+    inset: 0;
+    background-size: cover;
+    background-position: center center;
+    background-repeat: no-repeat;
+    background-color: var(--bg);
+    transform: scale(1.04);
+  }
+  /* Ken Burns: heel langzame zoom, alleen transform. */
+  .layer.active .photo.kb {
+    will-change: transform;
+    transform: scale(1.12) translate(-1.2%, -1.2%);
+    transition: transform 22000ms linear;
+  }
+
+  /* ---- Statische donkere scrim (geen blur) ---- */
+  .scrim {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(
+        to bottom,
+        rgba(10,14,23,0.10) 0%,
+        rgba(10,14,23,0.00) 28%,
+        rgba(10,14,23,0.45) 62%,
+        rgba(10,14,23,0.86) 100%
+      );
+  }
+  /* extra donkere voet links voor de tekst */
+  .scrim-left {
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(
+        to right,
+        rgba(10,14,23,0.55) 0%,
+        rgba(10,14,23,0.10) 42%,
+        rgba(10,14,23,0.00) 70%
+      );
+  }
+
+  /* ---- Header: logo + label ---- */
+  .topbar {
+    position: absolute;
+    top: 56px;
+    left: 72px;
+    right: 72px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 5;
+    contain: layout paint;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+  }
+  .logo {
+    height: 64px;
+    width: auto;
+    display: block;
+    filter: drop-shadow(0 1px 2px rgba(0,0,0,0.55));
+  }
+  .kicker {
+    font-family: var(--font-mono);
+    font-size: 22px;
+    letter-spacing: 0.34em;
+    text-transform: uppercase;
+    color: var(--muted);
+    padding-left: 22px;
+    border-left: 2px solid rgba(255,255,255,0.18);
+  }
+  .clock {
+    font-family: var(--font-mono);
+    font-size: 26px;
+    letter-spacing: 0.06em;
+    color: var(--text);
+    text-shadow: 0 1px 3px rgba(0,0,0,0.6);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---- Tekstblok onderaan ---- */
+  .content {
+    position: absolute;
+    left: 72px;
+    right: 72px;
+    bottom: 92px;
+    z-index: 5;
+    max-width: 1480px;
+    contain: layout paint;
+  }
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 26px;
+  }
+  .tag-pill {
+    font-family: var(--font-mono);
+    font-size: 19px;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: #fff;
+    background: var(--orange);
+    padding: 8px 16px;
+    border-radius: 4px;
+  }
+  .ago {
+    font-family: var(--font-mono);
+    font-size: 21px;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    text-shadow: 0 1px 2px rgba(0,0,0,0.7);
+  }
+  .title {
+    font-family: var(--font-title);
+    font-weight: 800;
+    font-size: 76px;
+    line-height: 1.04;
+    letter-spacing: -0.01em;
+    color: var(--text);
+    text-shadow: 0 2px 6px rgba(0,0,0,0.55);
+    margin-bottom: 24px;
+    /* maximaal 3 regels netjes afkappen */
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .desc {
+    font-family: var(--font-body);
+    font-weight: 400;
+    font-size: 32px;
+    line-height: 1.42;
+    color: var(--muted);
+    text-shadow: 0 1px 3px rgba(0,0,0,0.6);
+    max-width: 1280px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* ---- Voortgangsbalk (scaleX) ---- */
+  .progress-track {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 100%;
+    height: 5px;
+    background: rgba(255,255,255,0.10);
+    z-index: 6;
+  }
+  .progress-bar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    height: 100%;
+    width: 100%;
+    background: var(--orange);
+    transform-origin: left center;
+    transform: scaleX(0);
+    will-change: transform;
+  }
+
+  /* ---- Status / fallback melding ---- */
+  .status {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 22px;
+    z-index: 10;
+    background: var(--bg);
+    transition: opacity 600ms ease;
+  }
+  .status.hidden { opacity: 0; pointer-events: none; }
+  .status .s-logo { height: 84px; opacity: 0.95; }
+  .status .s-text {
+    font-family: var(--font-mono);
+    font-size: 24px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--orange);
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.25; transform: scale(0.85); }
+    50%      { opacity: 1;    transform: scale(1); }
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <!-- Laag A -->
+  <div class="layer" id="layerA">
+    <div class="photo" id="photoA"></div>
+  </div>
+  <!-- Laag B -->
+  <div class="layer" id="layerB">
+    <div class="photo" id="photoB"></div>
+  </div>
+
+  <div class="scrim"></div>
+  <div class="scrim-left"></div>
+
+  <div class="topbar">
+    <div class="brand">
+      <img class="logo" src="./skynews-logo.svg" alt="Sky News"
+           onerror="this.style.display='none'">
+      <span class="kicker">World News</span>
+    </div>
+    <div class="clock" id="clock"></div>
+  </div>
+
+  <div class="content">
+    <div class="tag">
+      <span class="tag-pill">Breaking</span>
+      <span class="ago" id="ago"></span>
+    </div>
+    <h1 class="title" id="title"></h1>
+    <p class="desc" id="desc"></p>
+  </div>
+
+  <div class="progress-track">
+    <div class="progress-bar" id="progress"></div>
+  </div>
+
+  <!-- Opstart-/fallbackscherm -->
+  <div class="status" id="status">
+    <img class="s-logo" src="./skynews-logo.svg" alt="Sky News"
+         onerror="this.style.display='none'">
+    <div class="s-text" id="statusText">Nieuws laden</div>
+    <div class="dot"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+/* ============================================================================
+   CONFIG  -  pas deze waarden aan
+   ============================================================================ */
+
+// CORS-proxy('s). De browser MAG de Sky News-feed niet rechtstreeks laden
+// (de feed stuurt een ongeldige CORS-header), dus een proxy is verplicht.
+//
+// Hieronder staat een LIJST. De pagina probeert ze van boven naar beneden tot
+// er één werkt. Zet je EIGEN Cloudflare Worker bovenaan -> dan is het altijd
+// betrouwbaar (zie cloudflare-worker.js voor de setup van 2 minuten).
+// De publieke fallbacks eronder zijn handig om snel te testen, maar liggen er
+// regelmatig uit -- niet geschikt als enige bron voor een scherm dat 24/7 draait.
+//
+// URL-opbouw per proxy (automatisch):
+//   - eindigt op "=" of "?"  -> feed-URL wordt ge-encode aangehangen (?url=-stijl)
+//   - eindigt op "/"         -> feed-URL wordt onbewerkt aangehangen (pad-stijl)
+const PROXY_URLS = [
+  "https://verkeer-proxy.thomas-schorn-zwolle.workers.dev/?url=",  // jouw eigen Worker (betrouwbaar)
+  // Publieke fallbacks (alleen gebruikt als je Worker even niet reageert):
+  "https://corsproxy.io/?url=",
+  "https://api.allorigins.win/raw?url=",
+  "https://api.allorigins.win/get?url=",          // JSON-verpakt; wordt automatisch uitgepakt
+  "https://api.codetabs.com/v1/proxy/?quest=",
+  "https://thingproxy.freeboard.io/fetch/",
+  "https://corsproxy.org/?url=",
+];
+
+// De Sky News World-feed.
+const FEED_URL = "https://feeds.skynews.com/feeds/rss/world.xml";
+
+// Hoe lang elk bericht in beeld blijft (ms).
+const SLIDE_DURATION = 10000;
+
+// Hoeveel van de laatste berichten roteren.
+const ITEM_COUNT = 3;
+
+// Hoe vaak de feed op de achtergrond ververst (ms). 10 min.
+const REFRESH_MS = 600000;
+
+// Langzame Ken Burns-zoom (alleen transform). Zet false bij gestotter op de Pi.
+const KEN_BURNS = true;
+
+/* ============================================================================
+   STATE
+   ============================================================================ */
+
+let items = [];        // laatst succesvol geladen berichten
+let current = -1;      // index van het bericht dat nu getoond wordt
+let activeLayer = 0;   // 0 = A, 1 = B
+let rotateTimer = null;
+
+const els = {
+  layerA:  document.getElementById("layerA"),
+  layerB:  document.getElementById("layerB"),
+  photoA:  document.getElementById("photoA"),
+  photoB:  document.getElementById("photoB"),
+  title:   document.getElementById("title"),
+  desc:    document.getElementById("desc"),
+  ago:     document.getElementById("ago"),
+  clock:   document.getElementById("clock"),
+  progress:document.getElementById("progress"),
+  status:  document.getElementById("status"),
+  statusText: document.getElementById("statusText"),
+};
+
+const layers = [els.layerA, els.layerB];
+const photos = [els.photoA, els.photoB];
+
+/* ============================================================================
+   FEED OPHALEN + PARSEN
+   ============================================================================ */
+
+function buildFetchUrl(proxy) {
+  if (!proxy) return FEED_URL;
+  // ?url=-stijl proxy -> feed encoden; pad-stijl -> onbewerkt aanhangen.
+  if (/[=?]$/.test(proxy)) {
+    return proxy + encodeURIComponent(FEED_URL);
+  }
+  return proxy + FEED_URL;
+}
+
+// Probeer de proxies één voor één tot er één bruikbare items oplevert.
+async function fetchFeed() {
+  const list = (PROXY_URLS && PROXY_URLS.length) ? PROXY_URLS : [""];
+  let lastErr = null;
+
+  for (let i = 0; i < list.length; i++) {
+    const url = buildFetchUrl(list[i]);
+    try {
+      const res = await fetchWithTimeout(url, 9000);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      let text = await res.text();
+      text = unwrapJson(text); // allorigins/get e.d. verpakken in JSON
+      const parsed = parseFeedText(text);
+      if (parsed.length) return parsed; // gelukt -> klaar
+      throw new Error("Geen bruikbare items");
+    } catch (err) {
+      lastErr = err;
+      console.warn("[SkyNews] proxy faalde:", list[i] || "(direct)", "-", err.message);
+      // door naar de volgende proxy
+    }
+  }
+  throw lastErr || new Error("Alle proxies faalden");
+}
+
+// Sommige proxies (bv. allorigins/get) geven JSON terug met de feed in
+// .contents. Pak dat eruit; anders de tekst ongewijzigd teruggeven.
+function unwrapJson(text) {
+  const t = text.trimStart();
+  if (t.charAt(0) !== "{") return text;
+  try {
+    const obj = JSON.parse(t);
+    if (obj && typeof obj.contents === "string") return obj.contents;
+  } catch (e) { /* geen JSON -> laat staan */ }
+  return text;
+}
+
+function parseFeedText(text) {
+  const doc = new DOMParser().parseFromString(text, "application/xml");
+  if (doc.querySelector("parsererror")) throw new Error("XML parse error");
+
+  const nodes = Array.from(doc.querySelectorAll("item"));
+  if (!nodes.length) throw new Error("Geen items in feed");
+
+  const parsed = nodes.map(parseItem).filter(function (it) {
+    return it.title;
+  });
+  return parsed.slice(0, ITEM_COUNT);
+}
+
+function fetchWithTimeout(url, ms) {
+  // AbortController zodat een trage proxy de volgende niet ophoudt.
+  if (typeof AbortController === "undefined") {
+    return fetch(url, { cache: "no-store" });
+  }
+  const ctrl = new AbortController();
+  const t = setTimeout(function () { ctrl.abort(); }, ms);
+  return fetch(url, { cache: "no-store", signal: ctrl.signal })
+    .finally(function () { clearTimeout(t); });
+}
+
+function parseItem(node) {
+  const get = function (sel) {
+    const n = node.querySelector(sel);
+    return n ? (n.textContent || "").trim() : "";
+  };
+
+  const title = decodeEntities(get("title"));
+  const rawDesc = get("description");
+  const contentEncoded = getNS(node, "content", "encoded");
+  const pubDate = get("pubDate");
+
+  return {
+    title: title,
+    description: stripHtml(decodeEntities(rawDesc)),
+    pubDate: pubDate,
+    image: extractImage(node, rawDesc, contentEncoded),
+  };
+}
+
+// Namespaced element ophalen (bv. content:encoded, media:content).
+function getNS(node, prefix, local) {
+  // Probeer querySelector met escaped dubbele punt.
+  let n = node.querySelector(prefix + "\\:" + local);
+  if (n) return (n.getAttribute("url") || n.textContent || "").trim();
+  // Fallback: alle elementen langslopen op tagName/localName.
+  const all = node.getElementsByTagName("*");
+  for (let i = 0; i < all.length; i++) {
+    const el = all[i];
+    const ln = el.localName || el.tagName;
+    if (ln === local && (el.prefix === prefix || el.tagName === prefix + ":" + local)) {
+      return (el.getAttribute("url") || el.textContent || "").trim();
+    }
+  }
+  return "";
+}
+
+function attrNS(node, local, attr) {
+  const all = node.getElementsByTagName("*");
+  for (let i = 0; i < all.length; i++) {
+    const el = all[i];
+    const ln = el.localName || el.tagName;
+    if (ln === local) {
+      const v = el.getAttribute(attr);
+      if (v) return v.trim();
+    }
+  }
+  return "";
+}
+
+// Robuuste afbeelding-extractie, eerste die bestaat wint.
+function extractImage(node, rawDesc, contentEncoded) {
+  // 1. media:content url
+  let v = attrNS(node, "content", "url");
+  if (isImageUrl(v)) return v;
+
+  // 2. media:thumbnail url
+  v = attrNS(node, "thumbnail", "url");
+  if (v) return v;
+
+  // 3. enclosure[url]
+  const enc = node.querySelector("enclosure");
+  if (enc) {
+    const eu = enc.getAttribute("url");
+    if (eu) return eu.trim();
+  }
+
+  // 4. eerste <img> in content:encoded
+  v = firstImg(contentEncoded);
+  if (v) return v;
+
+  // 5. eerste <img> in description
+  v = firstImg(rawDesc);
+  if (v) return v;
+
+  return "";
+}
+
+function isImageUrl(u) {
+  if (!u) return false;
+  return /\.(jpe?g|png|webp|gif)(\?|#|$)/i.test(u) || /\/image|\/img|media/i.test(u);
+}
+
+function firstImg(html) {
+  if (!html) return "";
+  const m = html.match(/<img[^>]+src=["']([^"']+)["']/i);
+  return m ? m[1].trim() : "";
+}
+
+function stripHtml(html) {
+  if (!html) return "";
+  const tmp = document.createElement("div");
+  tmp.innerHTML = html;
+  let txt = (tmp.textContent || tmp.innerText || "").replace(/\s+/g, " ").trim();
+  return txt;
+}
+
+function decodeEntities(str) {
+  if (!str) return "";
+  const tmp = document.createElement("textarea");
+  tmp.innerHTML = str;
+  return tmp.value;
+}
+
+/* ============================================================================
+   "HOELANG GELEDEN" IN HET NEDERLANDS
+   ============================================================================ */
+
+function timeAgo(pubDate) {
+  const then = new Date(pubDate).getTime();
+  if (isNaN(then)) return "";
+
+  const sec = Math.floor((Date.now() - then) / 1000);
+
+  if (sec < 60) return "zojuist";
+
+  const min = Math.floor(sec / 60);
+  if (min < 60) return min === 1 ? "1 minuut geleden" : min + " minuten geleden";
+
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return hr === 1 ? "1 uur geleden" : hr + " uur geleden";
+
+  const day = Math.floor(hr / 24);
+  if (day === 1) return "gisteren";
+  if (day < 7) return day + " dagen geleden";
+
+  const wk = Math.floor(day / 7);
+  if (wk < 5) return wk === 1 ? "1 week geleden" : wk + " weken geleden";
+
+  const mo = Math.floor(day / 30);
+  if (mo < 12) return mo === 1 ? "1 maand geleden" : mo + " maanden geleden";
+
+  const yr = Math.floor(day / 365);
+  return yr === 1 ? "1 jaar geleden" : yr + " jaar geleden";
+}
+
+/* ============================================================================
+   AFBEELDING VOORLADEN (double-buffer)
+   ============================================================================ */
+
+function preloadImage(url) {
+  return new Promise(function (resolve) {
+    if (!url) { resolve(false); return; }
+    const img = new Image();
+    let done = false;
+    const finish = function (ok) { if (!done) { done = true; resolve(ok); } };
+    img.onload = function () { finish(true); };
+    img.onerror = function () { finish(false); };
+    img.src = url;
+    // Veiligheidstimeout: nooit eindeloos wachten.
+    setTimeout(function () { finish(img.complete && img.naturalWidth > 0); }, 6000);
+  });
+}
+
+/* ============================================================================
+   ROTATIE + CROSS-FADE
+   ============================================================================ */
+
+async function showNext() {
+  if (!items.length) return;
+
+  const nextIndex = (current + 1) % items.length;
+  const item = items[nextIndex];
+  const nextLayer = activeLayer === 0 ? 1 : 0;
+
+  // Foto eerst onzichtbaar voorladen; pas faden als hij geladen is.
+  await preloadImage(item.image);
+
+  const photo = photos[nextLayer];
+  if (item.image) {
+    photo.style.backgroundImage = 'url("' + item.image + '")';
+  } else {
+    photo.style.backgroundImage = "none";
+  }
+
+  // Tekst via textContent (geen innerHTML van hele containers).
+  els.title.textContent = item.title || "";
+  els.desc.textContent = item.description || "";
+  els.ago.textContent = timeAgo(item.pubDate);
+
+  // Ken Burns reset: zoom opnieuw starten op de nieuwe actieve laag.
+  photos.forEach(function (p) { p.classList.remove("kb"); });
+
+  // Cross-fade: nieuwe laag erin, oude eruit (alleen opacity).
+  layers[nextLayer].classList.add("active");
+  layers[activeLayer].classList.remove("active");
+
+  if (KEN_BURNS) {
+    // forceer reflow zodat de transition opnieuw afspeelt
+    void photo.offsetWidth;
+    photo.classList.add("kb");
+  }
+
+  activeLayer = nextLayer;
+  current = nextIndex;
+
+  hideStatus();
+  restartProgress();
+}
+
+function restartProgress() {
+  const bar = els.progress;
+  // reset zonder animatie
+  bar.style.transition = "none";
+  bar.style.transform = "scaleX(0)";
+  void bar.offsetWidth; // reflow
+  // tel af naar volgende bericht
+  bar.style.transition = "transform " + SLIDE_DURATION + "ms linear";
+  bar.style.transform = "scaleX(1)";
+}
+
+function startRotation() {
+  if (rotateTimer) clearInterval(rotateTimer);
+  showNext();
+  rotateTimer = setInterval(showNext, SLIDE_DURATION);
+}
+
+/* ============================================================================
+   STATUS / KLOK
+   ============================================================================ */
+
+function showStatus(text) {
+  els.statusText.textContent = text;
+  els.status.classList.remove("hidden");
+}
+function hideStatus() {
+  els.status.classList.add("hidden");
+}
+
+function updateClock() {
+  const d = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  els.clock.textContent = hh + ":" + mm;
+}
+
+// "Geleden"-tekst live bijwerken zonder van bericht te wisselen.
+function refreshAgoLabel() {
+  if (current >= 0 && items[current]) {
+    els.ago.textContent = timeAgo(items[current].pubDate);
+  }
+}
+
+/* ============================================================================
+   LOAD-CYCLE  (faalt veilig: behoudt laatste data)
+   ============================================================================ */
+
+async function loadFeed(isInitial) {
+  try {
+    const fresh = await fetchFeed();
+    items = fresh;
+    if (isInitial) {
+      startRotation();
+    }
+    // Bij een achtergrond-refresh laten we de huidige rotatie doorlopen;
+    // nieuwe items komen vanzelf in beeld bij de volgende ronde.
+  } catch (err) {
+    console.error("[SkyNews] feed-fout:", err);
+    if (isInitial && !items.length) {
+      // Eerste keer en nog niets: toon de echte fout en blijf proberen.
+      showStatus("Feed niet bereikbaar - " + (err && err.message ? err.message : "onbekende fout"));
+      setTimeout(function () { loadFeed(true); }, 8000);
+    }
+    // Anders: stilletjes blijven we de laatst geladen berichten tonen.
+    // (geen crash, geen leeg scherm)
+  }
+}
+
+/* ============================================================================
+   START
+   ============================================================================ */
+
+updateClock();
+setInterval(updateClock, 15000);     // klok
+setInterval(refreshAgoLabel, 30000); // "geleden"-tekst fris houden
+
+loadFeed(true);                              // eerste lading
+setInterval(function () { loadFeed(false); }, REFRESH_MS); // achtergrond-refresh
+
+</script>
+</body>
+</html>
